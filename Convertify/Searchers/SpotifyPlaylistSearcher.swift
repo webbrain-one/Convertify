@@ -211,72 +211,75 @@ class SpotifyPlaylistSearcher: PlaylistSearcher {
                 completion(nil, nil, error)
             } else {
                 let headers: HTTPHeaders = ["Authorization": "Bearer \(token!)"]
+                let tracksURL = "https://api.spotify.com/v1/playlists/\(playlistID)/tracks"
 
-                // Request the playlist data
-                var urlComponents: URLComponents {
+                self.fetchAllTracks(url: tracksURL, headers: headers, accumulated: []) { trackList, error in
+                    if error != nil {
+                        completion(nil, nil, error)
+                        return
+                    }
+
                     var urlComponents = URLComponents()
                     urlComponents.scheme = "https"
                     urlComponents.host = "api.spotify.com"
                     urlComponents.path = "/v1/playlists/\(playlistID)"
-                    return urlComponents
-                }
 
-                guard let url = urlComponents.url else {
-                    completion(nil, nil, MusicSearcherErrors.invalidLinkFormatError)
-                    return
-                }
-
-                AF.request(url, method: .get, headers: headers)
-                    .validate()
-                    .responseJSON { response in
-                        switch response.result {
-                        case .success: do {
-                            let playlistData = JSON(response.value!)
-                            let playlistName = playlistData["name"].stringValue
-
-                            // Request the playlist's tracks
-                            AF.request("https://api.spotify.com/v1/playlists/\(playlistID)/tracks", headers: headers)
-                                .validate()
-                                .responseJSON { response in
-                                    switch response.result {
-                                    case .success: do {
-                                        let trackListData = JSON(response.value!)
-                                        completion(self.getTrackListFromJSON(data: trackListData), playlistName, nil)
-                                    }
-                                    case let .failure(error): do {
-                                        completion(nil, nil, error)
-                                    }
-                                    }
-                                }
-                        }
-                        case let .failure(error): do {
-                            // Something must have gone wrong with authentication :(
-                            completion(nil, nil, error)
-                        }
-                        }
+                    guard let playlistURL = urlComponents.url else {
+                        completion(nil, nil, MusicSearcherErrors.invalidLinkFormatError)
+                        return
                     }
+
+                    AF.request(playlistURL, method: .get, headers: headers)
+                        .validate()
+                        .responseJSON { response in
+                            switch response.result {
+                            case .success:
+                                let playlistData = JSON(response.value!)
+                                let playlistName = playlistData["name"].stringValue
+                                completion(trackList, playlistName, nil)
+                            case .failure:
+                                completion(trackList, nil, nil)
+                            }
+                        }
+                }
             }
         }
     }
 
-    /// Parses the tracklist from the JSON file
-    ///
-    /// - Parameter data: json file
-    /// - Returns: An array of PlaylistTrack
-    private func getTrackListFromJSON(data: JSON) -> [PlaylistTrack]? {
-        var trackList: [PlaylistTrack] = []
+    private func fetchAllTracks(url: String, headers: HTTPHeaders, accumulated: [PlaylistTrack], completion: @escaping ([PlaylistTrack]?, Error?) -> Void) {
+        AF.request(url, headers: headers)
+            .validate()
+            .responseJSON { response in
+                switch response.result {
+                case .success:
+                    let data = JSON(response.value!)
+                    let nextURL = data["next"].string
+                    var tracks = accumulated
 
-        let trackObjects = data["items"].array
-        for track in trackObjects! {
-            let trackName: String = track["track"]["name"].stringValue
-            let artistName: String = track["track"]["artists"][0]["name"].stringValue
-            let trackURL: String = track["track"]["external_urls"]["spotify"].stringValue
-            let albumArtURL: String = track["track"]["album"]["images"][0]["url"].stringValue
+                    if let items = data["items"].array {
+                        for track in items {
+                            let trackObj = track["track"]
+                            if trackObj.exists() {
+                                let trackName = trackObj["name"].stringValue
+                                let artistName = trackObj["artists"][0]["name"].stringValue
+                                let trackURL = trackObj["external_urls"]["spotify"].stringValue
+                                let albumArtURL = trackObj["album"]["images"][0]["url"].stringValue
+                                tracks.append(PlaylistTrack(trackName: trackName, artistName: artistName, trackURL: trackURL, albumArt: albumArtURL))
+                            }
+                        }
+                    }
 
-            trackList.append(PlaylistTrack(trackName: trackName, artistName: artistName, trackURL: trackURL, albumArt: albumArtURL))
-        }
-
-        return trackList
+                    if let nextURL = nextURL {
+                        self.fetchAllTracks(url: nextURL, headers: headers, accumulated: tracks) { finalTracks, error in
+                            completion(finalTracks, error)
+                        }
+                    } else {
+                        completion(tracks, nil)
+                    }
+                case .failure(let error):
+                    completion(nil, error)
+                }
+            }
     }
 
     /// Parses the playlist ID from the link
